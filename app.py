@@ -5,12 +5,17 @@ from yt_dlp.utils import DownloadError
 
 app = Flask(__name__)
 
-# --- Configuration for yt-dlp ---
-# We configure yt-dlp to only extract info (metadata, streams) and not actually download the file.
+# --- Configuration for yt-dlp (UPDATED) ---
+# We now allow yt-dlp to merge separate streams (video-only + audio-only)
 YDL_OPTIONS = {
-    'format': 'bestvideo+bestaudio/best', # Prefer combining video and audio if available
+    'format': 'best',                     # Use 'best' to ensure yt-dlp selects the highest quality overall (often requiring merging)
     'skip_download': True,                # CRITICAL: Do not download to the server's disk
     'force_generic_extractor': True,      # Ensure compatibility
+    'quiet': True,                        # Suppress console output for cleaner logs
+    'merge_output_format': 'mp4',         # Specify the desired container format for the merged stream (requires FFmpeg)
+    'postprocessors': [{
+        'key': 'FFmpegMetadata',          # Post-processor for merging
+    }],
 }
 
 # HTML Template embedded directly for simplicity (for single-file solution)
@@ -25,7 +30,16 @@ HOME_TEMPLATE = """
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
     <style>
-        body { font-family: 'Inter', sans-serif; background-color: #f7f9fb; }
+        body { font-family: 'Inter', sans-serif; background-color: #1e1e1e; color: #f0f0f0; }
+        .bg-white { background-color: #2a2a2a; }
+        .shadow-xl { box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3), 0 4px 6px -2px rgba(0, 0, 0, 0.15); }
+        .text-gray-700 { color: #d1d5db; }
+        .border-gray-100 { border-color: #3f3f46; }
+        .bg-blue-50 { background-color: #3b82f620; }
+        .border-blue-400 { border-color: #60a5fa; }
+        .text-blue-800 { color: #93c5fd; }
+        .focus\:ring-red-500:focus { border-color: #ef4444; ring-color: #ef4444; }
+        input { background-color: #1a1a1a; color: #f0f0f0; border: 1px solid #4b5563; }
     </style>
 </head>
 <body class="min-h-screen p-4 sm:p-8 flex items-start justify-center">
@@ -40,7 +54,7 @@ HOME_TEMPLATE = """
         <div class="bg-blue-50 border-l-4 border-blue-400 text-blue-800 p-4 mb-6 rounded-lg">
             <p class="font-semibold">Deployment Ready</p>
             <p class="text-sm mt-1">
-                This Flask application is configured to run on Railway. It uses `yt-dlp` on the server to fetch the direct streaming URL and redirects your browser to it, saving your server's bandwidth.
+                This Flask application uses `yt-dlp` to fetch the direct streaming URL and redirects your browser to it, saving your server's bandwidth.
             </p>
         </div>
 
@@ -48,7 +62,7 @@ HOME_TEMPLATE = """
             <label for="videoUrl" class="block text-sm font-medium text-gray-700">Enter YouTube URL</label>
             <div class="flex flex-col sm:flex-row gap-3">
                 <input type="url" name="url" placeholder="e.g., https://www.youtube.com/watch?v=..." required 
-                       class="flex-1 p-3 border border-gray-300 rounded-lg focus:ring-red-500 focus:border-red-500 shadow-sm">
+                       class="flex-1 p-3 border rounded-lg focus:ring-red-500 focus:border-red-500 shadow-sm">
                 <button type="submit"
                         class="px-6 py-3 bg-red-600 text-white font-semibold rounded-lg shadow-md hover:bg-red-700 transition duration-150 ease-in-out disabled:opacity-50 flex items-center justify-center">
                     Get Direct Stream
@@ -87,20 +101,23 @@ def get_stream():
     try:
         # 1. Use YoutubeDL to extract video information
         with YoutubeDL(YDL_OPTIONS) as ydl:
-            info_dict = ydl.extract_info(url, download=False)
+            # Setting download=False means it only extracts the stream info.
+            info_dict = ydl.extract_info(url, download=False) 
 
             # 2. Get the direct URL of the best available stream
-            # The info_dict contains a list of 'formats' (streams). 
-            # We look for the one selected by the 'format' option in YDL_OPTIONS.
-            stream_url = info_dict.get('url') # 'url' holds the stream URL for the selected format
+            # For merged streams (video + audio), yt-dlp places the stream URL 
+            # in the 'url' key of the final info_dict after processing.
+            stream_url = info_dict.get('url') 
+            
+            # Fallback for simpler, non-merged formats if 'url' is somehow missing
+            if not stream_url and info_dict.get('formats'):
+                 stream_url = info_dict['formats'][-1].get('url')
 
             if not stream_url:
-                # Fallback if the selected format doesn't provide a direct URL easily
-                # This usually happens when the video needs muxing (separate audio/video)
-                return render_template_string(HOME_TEMPLATE, error="Could not find a direct stream URL for the selected format."), 500
+                # If the merging failed or no suitable single stream was found
+                return render_template_string(HOME_TEMPLATE, error="Could not find a stream URL even after merging attempts. The video may be highly protected or unavailable."), 500
 
             # 3. CRITICAL STEP: Redirect the user's browser
-            # The browser will handle the download directly from the source.
             return redirect(stream_url, code=302)
 
     except DownloadError as e:
